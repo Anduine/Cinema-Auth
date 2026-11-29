@@ -19,6 +19,13 @@ func NewPostgresAuthRepo(db *sql.DB) domain.IAuthRepository {
 	return &postgresAuthRepo{db: db}
 }
 
+func (r *postgresAuthRepo) ExistsByEmail(ctx context.Context, email string) (bool, error) {
+	var exists bool
+	query := `SELECT EXISTS(SELECT 1 FROM auth.users WHERE email = $1)`
+	err := r.db.QueryRowContext(ctx, query, email).Scan(&exists)
+	return exists, err
+}
+
 func (r *postgresAuthRepo) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	query := `
 		SELECT id, email, password_hash, role

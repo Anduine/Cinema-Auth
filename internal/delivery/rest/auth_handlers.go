@@ -8,18 +8,19 @@ import (
 
 	"auth-service/internal/domain"
 	"auth-service/internal/lib/responseHTTP"
+	"auth-service/internal/service"
 	"auth-service/pkg/middleware"
 
 	"github.com/google/uuid"
 )
 
 type AuthHandler struct {
-	service         domain.IAuthService
+	service         *service.AuthService
 	accessTokenTTL  time.Duration
 	refreshTokenTTL time.Duration
 }
 
-func NewAuthHandler(service domain.IAuthService, accessTokenTTL time.Duration, refreshTokenTTL time.Duration) *AuthHandler {
+func NewAuthHandler(service *service.AuthService, accessTokenTTL time.Duration, refreshTokenTTL time.Duration) *AuthHandler {
 	return &AuthHandler{service: service, accessTokenTTL: accessTokenTTL, refreshTokenTTL: refreshTokenTTL}
 }
 
@@ -33,19 +34,28 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if input.RegistrationToken == "" {
+		slog.Debug("Register: відсутній registrationToken")
+		responseHTTP.JSONError(w, "Токен реєстрації обов'язковий", http.StatusBadRequest)
+		return
+	}
+
 	userAgent := r.UserAgent()
 	clientIP := r.RemoteAddr
 
 	user, tokens, err := h.service.Register(r.Context(), input, userAgent, clientIP)
 	if err != nil {
-		if errors.Is(err, domain.ErrUserAlreadyExist) {
-			slog.Debug("Register: Користувач вже існує:", "error", err.Error())
-			responseHTTP.JSONError(w, "Користувач вже існує", http.StatusConflict)
-			return
+		switch {
+		case errors.Is(err, domain.ErrInvalidRegToken):
+			slog.Debug("Register: Сесія реєстрації закінчилася:", "error", err.Error())
+			responseHTTP.JSONError(w, "Сесія реєстрації закінчилася, почніть спочатку", http.StatusUnauthorized)
+		case errors.Is(err, domain.ErrUserAlreadyExist):
+			slog.Debug("Register: Користувач з таким username або email вже існує:", "error", err.Error())
+			responseHTTP.JSONError(w, "Користувач з таким username або email вже існує", http.StatusConflict)
+		default:
+			slog.Debug("Register: Помилка при реєстрації:", "error", err.Error())
+			responseHTTP.JSONError(w, "Помилка при реєстрації", http.StatusInternalServerError)
 		}
-
-		slog.Debug("Register: Помилка при реєстрації користувача:", "error", err.Error())
-		responseHTTP.JSONError(w, "Помилка при реєстрації", http.StatusInternalServerError)
 		return
 	}
 
@@ -56,6 +66,67 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	h.setTokenCookies(w, tokens)
 	responseHTTP.JSONResp(w, resp, http.StatusCreated)
+}
+
+func (h *AuthHandler) SendCode(w http.ResponseWriter, r *http.Request) {
+	var input domain.SendCodeInput
+
+	err := responseHTTP.DecodeJSONBody(w, r, &input)
+	if err != nil {
+		slog.Debug("SendCode: Невірний формат:", "error", err.Error())
+		responseHTTP.JSONError(w, "Невірний формат даних", http.StatusBadRequest)
+		return
+	}
+
+	ttlSeconds, err := h.service.SendCode(r.Context(), input)
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrUserAlreadyExist):
+			responseHTTP.JSONError(w, "Користувач з таким email вже існує", http.StatusConflict)
+		case errors.Is(err, domain.ErrRateLimitExceeded):
+			responseHTTP.JSONError(w, "Зачекайте перед повторною відправкою коду", http.StatusTooManyRequests)
+		default:
+			slog.Error("SendCode error", "error", err)
+			responseHTTP.JSONError(w, "Помилка при відправленні коду", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	slog.Debug("SendCode: Код успішно відправлено", "ttl", ttlSeconds)
+
+	resp := &domain.SendCodeResponse{
+		Message:    "Код успішно відправлено",
+		TtlSeconds: ttlSeconds,
+	}
+
+	responseHTTP.JSONResp(w, resp, http.StatusOK)
+}
+
+func (h *AuthHandler) VerifyCode(w http.ResponseWriter, r *http.Request) {
+	var input domain.VerifyCodeInput
+	if err := responseHTTP.DecodeJSONBody(w, r, &input); err != nil {
+		responseHTTP.JSONError(w, "Невірний формат даних", http.StatusBadRequest)
+		return
+	}
+
+	regToken, err := h.service.VerifyCode(r.Context(), input)
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrInvalidCode):
+			responseHTTP.JSONError(w, "Невірний або прострочений код", http.StatusBadRequest)
+		case errors.Is(err, domain.ErrTooManyAttempts):
+			responseHTTP.JSONError(w, "Перевищено кількість спроб. Запитайте новий код", http.StatusTooManyRequests)
+		default:
+			slog.Error("VerifyCode error", "error", err)
+			responseHTTP.JSONError(w, "Помилка перевірки коду", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	responseHTTP.JSONResp(w, map[string]any{
+		"message": "Пошту підтверджено",
+		"data":    map[string]string{"registrationToken": regToken},
+	}, http.StatusOK)
 }
 
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {

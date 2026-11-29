@@ -1,14 +1,19 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"flag"
-	"log"
+	"io/fs"
+	"log/slog"
 	"os"
 	"time"
 
 	"github.com/ilyakaznacheev/cleanenv"
 	"github.com/joho/godotenv"
 )
+
+const defaultConfigPath = "./configs/config.yaml"
 
 type Config struct {
 	Port           string         `yaml:"port" env:"PORT" env-default:"8080"`
@@ -49,33 +54,95 @@ type RabbitMQConfig struct {
 }
 
 type Redis struct {
-	URL      string `yaml:"host" env:"REDIS_URL"`
-	DB       int    `yaml:"db" env:"REDIS_DB"`
-	Password string `yaml:"password" env:"REDIS_PASSWORD"`
+	Address      string        `yaml:"host" env:"REDIS_ADDRESS"`
+	DB           int           `yaml:"db" env:"REDIS_DB"`
+	Password     string        `yaml:"password" env:"REDIS_PASSWORD"`
+	MaxRetries   int           `yaml:"max_retries" env:"REDIS_MAX_RETRIES" env-default:"3"`
+	ReadTimeout  time.Duration `yaml:"read_timeout" env:"REDIS_READ_TIMEOUT" env-default:"10s"`
+	WriteTimeout time.Duration `yaml:"write_timeout" env:"REDIS_WRITE_TIMEOUT" env-default:"10s"`
 }
 
+// hierarchy: environment > .env > yaml-file > env-default.
 func MustLoadConfig() *Config {
-	err := godotenv.Load()
-	if err != nil {
-		log.Println("Failed to load env: " + err.Error())
-	}
-
-	path := fetchConfigPath()
-	if path == "" {
-		panic("config path is empty")
-	}
-
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		panic("config file does not exist: " + path)
-	}
+	loadDotEnv()
 
 	var cfg Config
 
-	if err := cleanenv.ReadConfig(path, &cfg); err != nil {
-		panic("Failed to load config: " + err.Error())
+	path := fetchConfigPath()
+
+	envLoaded := false
+
+	switch {
+	case path == "":
+		slog.Info("config path is empty, reading environment variables only")
+	case !hasConfigContent(path):
+		slog.Info("config file is missing or empty, reading environment variables only", "path", path)
+	default:
+		if err := cleanenv.ReadConfig(path, &cfg); err != nil {
+			slog.Error("failed to read config file, falling back to environment variables", "path", path, "err", err)
+			break
+		}
+		envLoaded = true
 	}
 
+	if !envLoaded {
+		readEnv(&cfg)
+	}
+
+	cfg.validate()
+
 	return &cfg
+}
+
+func readEnv(cfg *Config) {
+	if err := cleanenv.ReadEnv(cfg); err != nil {
+		slog.Error("failed to read environment variables", "err", err)
+	}
+}
+
+func loadDotEnv() {
+	if err := godotenv.Load(); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			slog.Info(".env file not found, using process environment")
+			return
+		}
+		slog.Warn("failed to load .env file, using process environment", "err", err)
+	}
+}
+
+func hasConfigContent(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("failed to read config file", "path", path, "err", err)
+		}
+		return false
+	}
+
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")) // UTF-8 BOM
+
+	return len(bytes.TrimSpace(data)) > 0
+}
+
+func (c *Config) validate() {
+	for _, setting := range []struct {
+		env   string
+		value string
+	}{
+		{"API_GATEWAY_URL", c.ApiGatewayURL},
+		{"SECRET_JWT_KEY", c.Tokens.SecretJWTKey},
+		{"INTERNAL_API_KEY", c.InternalAPIKey},
+		{"DB_HOST", c.DB.Host},
+		{"DB_NAME", c.DB.DBName},
+		{"DB_USER", c.DB.User},
+		{"DB_PASSWORD", c.DB.Password},
+		{"RABBITMQ_URL", c.RabbitMQ.URL},
+		{"REDIS_ADDRESS", c.Redis.Address},
+	} {
+		if setting.value == "" {
+			slog.Warn("setting is empty", "env", setting.env)
+		}
+	}
 }
 
 func fetchConfigPath() string {
@@ -90,7 +157,7 @@ func fetchConfigPath() string {
 	}
 
 	if result == "" {
-		result = "./configs/config.yaml"
+		result = defaultConfigPath
 	}
 
 	return result

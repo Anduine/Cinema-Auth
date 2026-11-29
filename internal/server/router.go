@@ -23,7 +23,13 @@ func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager) *chi.Mux {
 		// r.Use(middleware.Recoverer)
 
 		r.Group(func(public chi.Router) {
-			public.Post("/register", h.Register)
+			public.Route("/register", func(register chi.Router) {
+				register.Post("/", h.Register)
+
+				register.Post("/send-code", h.SendCode)
+
+				register.Post("/verify-code", h.VerifyCode)
+			})
 
 			public.Post("/login", h.Login)
 
@@ -41,6 +47,10 @@ func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager) *chi.Mux {
 			// Завершити всі інші сесії (крім поточної)
 			protected.Post("/sessions/revoke-all", h.RevokeAllSessions)
 		})
+	})
+
+	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
+		responseHTTP.JSONRespMessage(w, "Healthy", http.StatusOK)
 	})
 
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {

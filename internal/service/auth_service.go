@@ -2,12 +2,17 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
+	"math/big"
+	"strings"
 	"time"
 
 	"auth-service/internal/domain"
+	"auth-service/pkg/broker"
 	"auth-service/pkg/jwt"
 
 	"github.com/google/uuid"
@@ -15,37 +20,132 @@ import (
 )
 
 type AuthService struct {
-	repo       domain.IAuthRepository
-	jwtManager *jwt.Manager
+	repo              domain.IAuthRepository
+	verifyStore       domain.VerificationStore
+	interactionClient domain.InteractionClient
+	producer          broker.Producer
+	jwtManager        *jwt.Manager
 }
 
-func NewAuthService(repo domain.IAuthRepository, jwtManager *jwt.Manager) *AuthService {
-	return &AuthService{repo: repo, jwtManager: jwtManager}
+func NewAuthService(
+	repo domain.IAuthRepository,
+	verifyStore domain.VerificationStore,
+	interactionClient domain.InteractionClient,
+	producer broker.Producer,
+	jwtManager *jwt.Manager,
+) *AuthService {
+	return &AuthService{
+		repo:              repo,
+		verifyStore:       verifyStore,
+		interactionClient: interactionClient,
+		producer:          producer,
+		jwtManager:        jwtManager,
+	}
+}
+
+func (s *AuthService) SendCode(ctx context.Context, input domain.SendCodeInput) (int, error) {
+	email := strings.ToLower(strings.TrimSpace(input.Email))
+	const cooldownSeconds = 60
+
+	exists, err := s.repo.ExistsByEmail(ctx, email)
+	if err != nil {
+		return 0, err
+	}
+	if exists {
+		return 0, domain.ErrUserAlreadyExist
+	}
+
+	allowed, err := s.verifyStore.SetCooldown(ctx, email, cooldownSeconds*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	if !allowed {
+		return 0, domain.ErrRateLimitExceeded
+	}
+
+	code, err := generateNumericCode(6)
+	if err != nil {
+		return 0, err
+	}
+
+	if err := s.verifyStore.SaveCode(ctx, email, code, 10*time.Minute); err != nil {
+		return 0, err
+	}
+
+	// Отправляем событие в очередь для notification-service
+	err = s.producer.Publish(ctx, broker.ProduceOptions{
+		Exchange:   "events_topic",
+		RoutingKey: "auth.event.verify_email",
+	}, map[string]string{
+		"email": email,
+		"code":  code,
+		"ttl":   "10 хвилин",
+	})
+	if err != nil {
+		return 0, fmt.Errorf("publish verification email event: %w", err)
+	}
+
+	return cooldownSeconds, nil
+}
+
+func (s *AuthService) VerifyCode(ctx context.Context, input domain.VerifyCodeInput) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(input.Email))
+
+	if err := s.verifyStore.VerifyAndConsumeCode(ctx, email, input.Code); err != nil {
+		return "", err
+	}
+
+	regToken := uuid.NewString()
+	if err := s.verifyStore.SaveRegistrationToken(ctx, regToken, email, 15*time.Minute); err != nil {
+		return "", err
+	}
+
+	return regToken, nil
 }
 
 func (s *AuthService) Register(ctx context.Context, input domain.RegisterInput, userAgent, clientIP string) (*domain.User, *domain.TokenPair, error) {
+	verifiedEmail, err := s.verifyStore.ConsumeRegistrationToken(ctx, input.RegistrationToken)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	userID, _ := uuid.NewV7()
-
-	user := &domain.User{
-		ID:           userID,
-		Username:     input.Username,
-		Email:        input.Email,
-		PasswordHash: string(hashedPassword),
-		Role:         domain.RoleUser,
-	}
-
-	err = s.repo.CreateUser(ctx, user)
+	userID, err := uuid.NewV7()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	pair, err := s.createSession(ctx, user, userAgent, clientIP)
+	user := &domain.User{
+		ID:           userID,
+		Username:     strings.TrimSpace(input.Username),
+		Email:        verifiedEmail,
+		PasswordHash: string(hashedPassword),
+		Role:         domain.RoleUser,
+	}
 
+	if err := s.repo.CreateUser(ctx, user); err != nil {
+		return nil, nil, err
+	}
+
+	err = s.interactionClient.CreateProfile(ctx, domain.CreateProfileRequest{
+		UserID:    user.ID,
+		Username:  user.Username,
+		Email:     user.Email,
+		FirstName: input.FirstName,
+		LastName:  input.LastName,
+	})
+	if err != nil {
+		if delErr := s.repo.DeleteUser(context.Background(), user.ID); delErr != nil {
+			slog.Error("failed to rollback user after interaction failure", "userID", user.ID, "err", delErr)
+		}
+		return nil, nil, fmt.Errorf("create user profile in interaction service: %w", err)
+	}
+
+	pair, err := s.createSession(ctx, user, userAgent, clientIP)
 	return user, pair, err
 }
 
@@ -141,4 +241,13 @@ func (s *AuthService) createSession(ctx context.Context, user *domain.User, user
 func (s *AuthService) hashToken(token string) string {
 	hash := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(hash[:])
+}
+
+func generateNumericCode(length int) (string, error) {
+	max := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(length)), nil)
+	n, err := rand.Int(rand.Reader, max)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%0*d", length, n), nil
 }
