@@ -28,7 +28,7 @@ func NewPostgresConnection(cfg *config.DBConfig) *sql.DB {
 			break
 		}
 
-		slog.Warn("Невдале підключення до Postgres", "count", pingCounts, "error", err.Error())
+		slog.Warn("Невдале підключення до Postgres", "count", pingCounts, "next_retry_in", 5*time.Second, "error", err.Error())
 		pingCounts++
 
 		if pingCounts > 3 {
@@ -36,7 +36,6 @@ func NewPostgresConnection(cfg *config.DBConfig) *sql.DB {
 			os.Exit(1)
 		}
 
-		slog.Info("Очікування 5 секунд...")
 		time.Sleep(5 * time.Second)
 	}
 

@@ -22,7 +22,7 @@ func NewPostgresAuthRepo(db *sql.DB) domain.IAuthRepository {
 func (r *postgresAuthRepo) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	query := `
 		SELECT id, email, password_hash, role
-		FROM users
+		FROM auth.users
 		WHERE email = $1
 	`
 
@@ -45,7 +45,7 @@ func (r *postgresAuthRepo) GetUserByEmail(ctx context.Context, email string) (*d
 func (r *postgresAuthRepo) GetUserByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	query := `
 		SELECT id, email, password_hash, role, created_at, updated_at
-		FROM users
+		FROM auth.users
 		WHERE id = $1
 	`
 
@@ -66,20 +66,18 @@ func (r *postgresAuthRepo) GetUserByID(ctx context.Context, id uuid.UUID) (*doma
 }
 
 func (r *postgresAuthRepo) CreateUser(ctx context.Context, user *domain.User) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	defer tx.Rollback()
-	if err != nil {
-		return err
-	}
-
-	queryUser := `
-		INSERT INTO users (id, username, email, password_hash, role, created_at, updated_at)
+	query := `
+		INSERT INTO auth.users (id, username, email, password_hash, role, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (email) DO NOTHING
 	`
 
-	resUser, err := tx.ExecContext(ctx, queryUser, user.ID, user.Username,
-		user.Email, user.PasswordHash, user.Role, time.Now().UTC(), time.Now().UTC())
+	now := time.Now().UTC()
+
+	resUser, err := r.db.ExecContext(ctx, query,
+		user.ID, user.Username, user.Email,
+		user.PasswordHash, user.Role, now, now,
+	)
 	if err != nil {
 		return err
 	}
@@ -89,21 +87,10 @@ func (r *postgresAuthRepo) CreateUser(ctx context.Context, user *domain.User) er
 	if rowsAffected == 0 {
 		return domain.ErrUserAlreadyExist
 	}
-
-	queryProfile := `
-		INSERT INTO user_profiles (user_id, updated_at)
-		VALUES ($1, $2)
-	`
-
-	_, err = tx.ExecContext(ctx, queryProfile, user.ID, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-
-	err = tx.Commit()
-	if err != nil {
-		return err
-	}
-
 	return nil
+}
+
+func (r *postgresAuthRepo) DeleteUser(ctx context.Context, id uuid.UUID) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM auth.users WHERE id = $1`, id)
+	return err
 }

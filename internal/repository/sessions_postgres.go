@@ -13,7 +13,7 @@ import (
 func (r *postgresAuthRepo) GetSessionByTokenHash(ctx context.Context, hash string) (*domain.Session, error) {
 	query := `
 		SELECT id, user_id, token_hash, user_agent, client_ip, expires_at, created_at
-		FROM sessions
+		FROM auth.sessions
 		WHERE token_hash = $1
 	`
 
@@ -36,7 +36,7 @@ func (r *postgresAuthRepo) GetSessionByTokenHash(ctx context.Context, hash strin
 
 func (r *postgresAuthRepo) CreateSession(ctx context.Context, session *domain.Session) error {
 	query := `
-		INSERT INTO sessions (id, user_id, token_hash, user_agent, client_ip, expires_at)
+		INSERT INTO auth.sessions (id, user_id, token_hash, user_agent, client_ip, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 	`
 
@@ -51,7 +51,7 @@ func (r *postgresAuthRepo) CreateSession(ctx context.Context, session *domain.Se
 
 func (r *postgresAuthRepo) DeleteSession(ctx context.Context, sessionID uuid.UUID) error {
 	query := `
-		DELETE FROM sessions
+		DELETE FROM auth.sessions
 		WHERE id = $1
 	`
 
@@ -61,7 +61,7 @@ func (r *postgresAuthRepo) DeleteSession(ctx context.Context, sessionID uuid.UUI
 
 func (r *postgresAuthRepo) DeleteAllExceptSessions(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) error {
 	query := `
-		DELETE FROM sessions
+		DELETE FROM auth.sessions
 		WHERE user_id = $1 AND id != $2
 	`
 
