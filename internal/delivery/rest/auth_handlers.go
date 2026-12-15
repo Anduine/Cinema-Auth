@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"auth-service/internal/domain"
 	"auth-service/internal/lib/responseHTTP"
@@ -27,7 +28,7 @@ func NewAuthHandler(service *service.AuthService, accessTokenTTL time.Duration, 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	var input domain.RegisterInput
 
-	err := responseHTTP.DecodeJSONBody(w, r, &input)
+	err := responseHTTP.DecodeJSONBody(r, &input)
 	if err != nil {
 		slog.Debug("Register: Невірний формат:", "error", err.Error())
 		responseHTTP.JSONError(w, "Невірний формат даних", http.StatusBadRequest)
@@ -68,71 +69,10 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	responseHTTP.JSONResp(w, resp, http.StatusCreated)
 }
 
-func (h *AuthHandler) SendCode(w http.ResponseWriter, r *http.Request) {
-	var input domain.SendCodeInput
-
-	err := responseHTTP.DecodeJSONBody(w, r, &input)
-	if err != nil {
-		slog.Debug("SendCode: Невірний формат:", "error", err.Error())
-		responseHTTP.JSONError(w, "Невірний формат даних", http.StatusBadRequest)
-		return
-	}
-
-	ttlSeconds, err := h.service.SendCode(r.Context(), input)
-	if err != nil {
-		switch {
-		case errors.Is(err, domain.ErrUserAlreadyExist):
-			responseHTTP.JSONError(w, "Користувач з таким email вже існує", http.StatusConflict)
-		case errors.Is(err, domain.ErrRateLimitExceeded):
-			responseHTTP.JSONError(w, "Зачекайте перед повторною відправкою коду", http.StatusTooManyRequests)
-		default:
-			slog.Error("SendCode error", "error", err)
-			responseHTTP.JSONError(w, "Помилка при відправленні коду", http.StatusInternalServerError)
-		}
-		return
-	}
-
-	slog.Debug("SendCode: Код успішно відправлено", "ttl", ttlSeconds)
-
-	resp := &domain.SendCodeResponse{
-		Message:    "Код успішно відправлено",
-		TtlSeconds: ttlSeconds,
-	}
-
-	responseHTTP.JSONResp(w, resp, http.StatusOK)
-}
-
-func (h *AuthHandler) VerifyCode(w http.ResponseWriter, r *http.Request) {
-	var input domain.VerifyCodeInput
-	if err := responseHTTP.DecodeJSONBody(w, r, &input); err != nil {
-		responseHTTP.JSONError(w, "Невірний формат даних", http.StatusBadRequest)
-		return
-	}
-
-	regToken, err := h.service.VerifyCode(r.Context(), input)
-	if err != nil {
-		switch {
-		case errors.Is(err, domain.ErrInvalidCode):
-			responseHTTP.JSONError(w, "Невірний або прострочений код", http.StatusBadRequest)
-		case errors.Is(err, domain.ErrTooManyAttempts):
-			responseHTTP.JSONError(w, "Перевищено кількість спроб. Запитайте новий код", http.StatusTooManyRequests)
-		default:
-			slog.Error("VerifyCode error", "error", err)
-			responseHTTP.JSONError(w, "Помилка перевірки коду", http.StatusInternalServerError)
-		}
-		return
-	}
-
-	responseHTTP.JSONResp(w, map[string]any{
-		"message": "Пошту підтверджено",
-		"data":    map[string]string{"registrationToken": regToken},
-	}, http.StatusOK)
-}
-
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	var input domain.LoginInput
 
-	err := responseHTTP.DecodeJSONBody(w, r, &input)
+	err := responseHTTP.DecodeJSONBody(r, &input)
 	if err != nil {
 		slog.Debug("Login: Невірний формат:", "error", err.Error())
 		responseHTTP.JSONError(w, "Невірний формат даних", http.StatusBadRequest)
@@ -142,19 +82,33 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	userAgent := r.UserAgent()
 	clientIP := r.RemoteAddr
 
-	user, tokens, err := h.service.Login(r.Context(), input, userAgent, clientIP)
+	result, err := h.service.Login(r.Context(), input, userAgent, clientIP)
 	if err != nil {
 		slog.Debug("Login: Помилка при логіні користувача:", "error", err.Error())
-		responseHTTP.JSONError(w, "Помилка при логіні користувача", http.StatusUnauthorized)
+		responseHTTP.JSONError(w, "Неправильний email або пароль", http.StatusUnauthorized)
 		return
 	}
 
-	resp := &domain.UserResponse{
-		Message: "Успішний вхід",
-		Data:    user,
+	if result.RequiresTwoFA {
+		responseHTTP.JSONResp(w, &domain.LoginVerifyCodeResponse{
+			Message:        "На пошту надіслано код підтвердження входу.",
+			RequiresTwoFA:  true,
+			TwoFASessionID: result.TwoFASessionID,
+			TTLSeconds:     result.TTLSeconds,
+			Email:          result.User.Email,
+		}, http.StatusOK)
+		return
 	}
 
-	h.setTokenCookies(w, tokens)
+	resp := &domain.LoginResponse{
+		Message:       "Успішний вхід",
+		User:          result.User,
+		RequiresTwoFA: result.RequiresTwoFA,
+		Tokens:        result.Tokens,
+	}
+
+	slog.Debug("Login: Успішний вхід", "userID", result.User.ID, "clientIP", clientIP, "userAgent", userAgent)
+	h.setTokenCookies(w, result.Tokens)
 	responseHTTP.JSONResp(w, resp, http.StatusOK)
 }
 
@@ -169,6 +123,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.clearTokenCookies(w)
+	slog.Debug("Logout: Успішний вихід")
 	responseHTTP.JSONRespMessage(w, "Успішний вихід", http.StatusOK)
 }
 
@@ -199,6 +154,52 @@ func (h *AuthHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 	responseHTTP.JSONResp(w, resp, http.StatusOK)
 }
 
+func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.UserIDFromRequest(r)
+	if userID == uuid.Nil {
+		slog.Debug("ChangePassword: Неправильний ID:", "userID", userID)
+		responseHTTP.JSONRespMessage(w, "Неправильний ID у токені", http.StatusNotFound)
+		return
+	}
+
+	input := &domain.ChangePasswordInput{}
+	if err := responseHTTP.DecodeJSONBody(r, input); err != nil {
+		slog.Debug("ChangePassword: Невірний формат:", "error", err.Error())
+		responseHTTP.JSONError(w, "Невірний формат даних", http.StatusBadRequest)
+		return
+	}
+
+	if utf8.RuneCountInString(input.NewPassword) < domain.MinPasswordLength {
+		slog.Debug("ChangePassword: Новий пароль закороткий", "userID", userID)
+		responseHTTP.JSONError(w, "Новий пароль має містити мінімум 6 символів", http.StatusBadRequest)
+		return
+	}
+
+	if len(input.NewPassword) > domain.MaxPasswordBytes {
+		slog.Debug("ChangePassword: Новий пароль задовгий", "userID", userID)
+		responseHTTP.JSONError(w, "Новий пароль задовгий", http.StatusBadRequest)
+		return
+	}
+
+	err := h.service.ChangePassword(r.Context(), userID, input)
+	if err != nil {
+		slog.Debug("ChangePassword: Помилка при оновлені паролю:", "userID", userID, "error", err.Error())
+		switch {
+		case errors.Is(err, domain.ErrWrongPassword):
+			// Саме 400, а не 401: 401 клієнт трактує як протермінований токен і запускає refresh
+			responseHTTP.JSONError(w, "Невірний поточний пароль", http.StatusBadRequest)
+		case errors.Is(err, domain.ErrSamePassword):
+			responseHTTP.JSONError(w, "Новий пароль повторює поточний", http.StatusBadRequest)
+		default:
+			responseHTTP.JSONError(w, "Помилка при оновлені паролю", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	slog.Debug("ChangePassword: пароль оновлено:", "userID", userID)
+	responseHTTP.JSONRespMessage(w, "Пароль оновлено", http.StatusOK)
+}
+
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie("refresh_token")
 	if err != nil {
@@ -219,14 +220,15 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setTokenCookies(w, tokens)
+	slog.Debug("Refresh: токени оновлено:", "clientIP", clientIP)
 	responseHTTP.JSONRespMessage(w, "Токени оновлено", http.StatusOK)
 }
 
 func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
-	userID, ok1 := r.Context().Value(middleware.UserIDKey).(uuid.UUID)
-	sessionID, ok2 := r.Context().Value(middleware.SessionIDKey).(uuid.UUID)
+	userID := middleware.UserIDFromRequest(r)
+	sessionID := middleware.SessionIDFromRequest(r)
 
-	if !ok1 || !ok2 {
+	if userID == uuid.Nil || sessionID == uuid.Nil {
 		slog.Debug("RevokeAllSessions: Помилка авторизації:", "userID", userID, "sessionID", sessionID)
 		responseHTTP.JSONRespMessage(w, "Помилка авторизації", http.StatusUnauthorized)
 		return
@@ -239,6 +241,7 @@ func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	slog.Debug("RevokeAllSessions: Усі інші сеанси успішно завершено", "userID", userID, "sessionID", sessionID)
 	responseHTTP.JSONRespMessage(w, "Усі інші сеанси успішно завершено", http.StatusOK)
 }
 

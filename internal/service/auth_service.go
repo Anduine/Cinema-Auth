@@ -2,12 +2,11 @@ package service
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
-	"math/big"
 	"strings"
 	"time"
 
@@ -149,19 +148,37 @@ func (s *AuthService) Register(ctx context.Context, input domain.RegisterInput, 
 	return user, pair, err
 }
 
-func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, userAgent, clientIP string) (*domain.User, *domain.TokenPair, error) {
+func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, userAgent, clientIP string) (*domain.LoginResult, error) {
 	user, err := s.repo.GetUserByEmail(ctx, input.Email)
 	if err != nil {
-		return nil, nil, fmt.Errorf("неправильний email або пароль: %v", err)
+		return nil, fmt.Errorf("неправильний email або пароль: %w", err)
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(input.Password)); err != nil {
-		return nil, nil, fmt.Errorf("неправильний email або пароль: %v", err)
+		slog.Debug("Service.Login:", "user.PasswordHash", user.PasswordHash, "input.Password", input.Password)
+		return nil, fmt.Errorf("неправильний email або пароль: %w", err)
+	}
+
+	cfg, err := s.repo.GetTwoFactorConfig(ctx, user.ID)
+	if err != nil && !errors.Is(err, domain.ErrTwoFactorConfigNotFound) {
+		return nil, err
+	}
+
+	// Двофакторна аутентифікація увімкнута — надсилаємо код на пошту і не видаємо токени ще.
+	if cfg != nil && cfg.IsEnabled {
+		return s.initiateTwoFactorLogin(ctx, user)
 	}
 
 	pair, err := s.createSession(ctx, user, userAgent, clientIP)
+	if err != nil {
+		return nil, err
+	}
 
-	return user, pair, err
+	return &domain.LoginResult{
+		User:          user,
+		Tokens:        pair,
+		RequiresTwoFA: false,
+	}, nil
 }
 
 func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
@@ -171,6 +188,31 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 		return nil
 	}
 	return s.repo.DeleteSession(ctx, session.ID)
+}
+
+func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, input *domain.ChangePasswordInput) error {
+	user, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(input.CurrentPassword)); err != nil {
+		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			return domain.ErrWrongPassword
+		}
+		return err
+	}
+
+	if input.CurrentPassword == input.NewPassword {
+		return domain.ErrSamePassword
+	}
+
+	hashPassword, err := bcrypt.GenerateFromPassword([]byte(input.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+
+	return s.repo.ChangePassword(ctx, userID, string(hashPassword))
 }
 
 func (s *AuthService) RefreshTokens(ctx context.Context, refreshToken string, userAgent, clientIP string) (*domain.TokenPair, error) {
@@ -241,13 +283,4 @@ func (s *AuthService) createSession(ctx context.Context, user *domain.User, user
 func (s *AuthService) hashToken(token string) string {
 	hash := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(hash[:])
-}
-
-func generateNumericCode(length int) (string, error) {
-	max := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(length)), nil)
-	n, err := rand.Int(rand.Reader, max)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%0*d", length, n), nil
 }

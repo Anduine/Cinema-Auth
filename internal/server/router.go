@@ -26,12 +26,13 @@ func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager) *chi.Mux {
 			public.Route("/register", func(register chi.Router) {
 				register.Post("/", h.Register)
 
-				register.Post("/send-code", h.SendCode)
+				register.Post("/send-code", h.SendCodeForRegister)
 
-				register.Post("/verify-code", h.VerifyCode)
+				register.Post("/verify-code", h.VerifyCodeForRegister)
 			})
 
 			public.Post("/login", h.Login)
+			public.Post("/verify-2fa", h.VerifyCodeForLogin)
 
 			// Оновлення access токена за допомогою refresh токена з куки
 			public.Post("/refresh", h.Refresh)
@@ -44,8 +45,15 @@ func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager) *chi.Mux {
 
 			protected.Get("/me", h.GetMe)
 
+			protected.Post("/password-change", h.ChangePassword)
+
 			// Завершити всі інші сесії (крім поточної)
 			protected.Post("/sessions/revoke-all", h.RevokeAllSessions)
+
+			// Налаштування Двофакторної аутентифікації
+			protected.Get("/2fa/config", h.GetTwoFactorConfig)
+			protected.Post("/2fa/config", h.UpdateTwoFactorConfig)
+			protected.Post("/2fa/verify-setup", h.VerifyTwoFactorSetup)
 		})
 	})
 

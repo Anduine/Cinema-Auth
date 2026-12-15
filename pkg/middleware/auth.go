@@ -67,6 +67,17 @@ func UserIDFromRequest(r *http.Request) uuid.UUID {
 	return userUUID
 }
 
+func SessionIDFromRequest(r *http.Request) uuid.UUID {
+	sessionID, _ := r.Context().Value(SessionIDKey).(string)
+	sessionUUID, err := uuid.Parse(sessionID)
+	if err != nil {
+		slog.Debug("Неправильний ID сесії у токені:", "sessionID", sessionID)
+		return uuid.Nil
+	}
+
+	return sessionUUID
+}
+
 func UserRoleFromRequest(r *http.Request) string {
 	return r.Context().Value(UserRoleKey).(string)
 }

@@ -9,6 +9,13 @@ import (
 const (
 	RoleUser  = "user"
 	RoleAdmin = "admin"
+
+	TwoFactorMethodEmail    = "email"
+	TwoFactorMethodTelegram = "telegram"
+	TwoFactorMethodSMS      = "sms"
+
+	MinPasswordLength = 6
+	MaxPasswordBytes  = 72 // обмеження bcrypt
 )
 
 type User struct {
@@ -34,4 +41,23 @@ type Session struct {
 type TokenPair struct {
 	AccessToken  string
 	RefreshToken string
+}
+
+// TwoFactorConfig — конфігурація двохфакторної аутентифікації користувача.
+type TwoFactorConfig struct {
+	UserID    uuid.UUID `json:"userId"`
+	IsEnabled bool      `json:"isEnabled"`
+	Method    string    `json:"method"` // 'email' | 'telegram' | 'sms'
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// LoginResult — результат входу. Якщо RequiresTwoFA == true, токени ще не видаються,
+// і клієнт має пройти крок з кодом (TwoFASessionID).
+type LoginResult struct {
+	User           *User      `json:"user"`
+	Tokens         *TokenPair `json:"tokens,omitempty"`
+	RequiresTwoFA  bool       `json:"requiresTwoFA"`
+	TwoFASessionID string     `json:"twoFaSessionId,omitempty"`
+	TTLSeconds     int        `json:"ttlSeconds,omitempty"`
 }

@@ -16,6 +16,11 @@ type RegisterInput struct {
 	LastName          string `json:"lastName"`
 }
 
+type ChangePasswordInput struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
 type SendCodeInput struct {
 	Email string `json:"email"`
 }
@@ -31,4 +36,18 @@ type CreateProfileRequest struct {
 	Email     string    `json:"email"`
 	FirstName string    `json:"firstName"`
 	LastName  string    `json:"lastName"`
+}
+
+type UpdateTwoFactorConfigInput struct {
+	IsEnabled bool   `json:"isEnabled"`
+	Method    string `json:"method"` // 'email' | 'telegram' | 'sms'
+}
+
+type VerifyTwoFactorInput struct {
+	SessionID string `json:"sessionId"`
+	Code      string `json:"code"`
+}
+
+type VerifyTwoFactorSetupInput struct {
+	Code string `json:"code"`
 }

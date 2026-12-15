@@ -28,14 +28,14 @@ func (r *postgresAuthRepo) ExistsByEmail(ctx context.Context, email string) (boo
 
 func (r *postgresAuthRepo) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	query := `
-		SELECT id, email, password_hash, role
+		SELECT id, username, email, password_hash, role
 		FROM auth.users
 		WHERE email = $1
 	`
 
 	user := &domain.User{}
 	err := r.db.QueryRowContext(ctx, query, email).Scan(
-		&user.ID, &user.Email, &user.PasswordHash,
+		&user.ID, &user.Username, &user.Email, &user.PasswordHash,
 		&user.Role,
 	)
 
@@ -51,14 +51,14 @@ func (r *postgresAuthRepo) GetUserByEmail(ctx context.Context, email string) (*d
 
 func (r *postgresAuthRepo) GetUserByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	query := `
-		SELECT id, email, password_hash, role, created_at, updated_at
+		SELECT id, username, email, password_hash, role, created_at, updated_at
 		FROM auth.users
 		WHERE id = $1
 	`
 
 	user := &domain.User{}
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
-		&user.ID, &user.Email, &user.PasswordHash,
+		&user.ID, &user.Username, &user.Email, &user.PasswordHash,
 		&user.Role, &user.CreatedAt, &user.UpdatedAt,
 	)
 
@@ -94,6 +94,26 @@ func (r *postgresAuthRepo) CreateUser(ctx context.Context, user *domain.User) er
 	if rowsAffected == 0 {
 		return domain.ErrUserAlreadyExist
 	}
+	return nil
+}
+
+func (r *postgresAuthRepo) ChangePassword(ctx context.Context, id uuid.UUID, passwordHash string) error {
+	query := `
+		UPDATE auth.users
+		SET password_hash = $1
+		WHERE id = $2
+	`
+
+	res, err := r.db.ExecContext(ctx, query, passwordHash, id)
+	if err != nil {
+		return err
+	}
+
+	rows, _ := res.RowsAffected()
+	if rows == 0 {
+		return domain.ErrUserNotFound
+	}
+
 	return nil
 }
 
