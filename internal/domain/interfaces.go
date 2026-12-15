@@ -18,10 +18,14 @@ type IAuthRepository interface {
 	DeleteUser(ctx context.Context, id uuid.UUID) error
 
 	GetSessionByTokenHash(ctx context.Context, hash string) (*Session, error)
+	// GetActiveSessions повертає по одному запису на ланцюжок сесій, поточний — першим.
+	GetActiveSessions(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) ([]ActiveSession, error)
 	CreateSession(ctx context.Context, session *Session) error
 	// MarkSessionRotated позначає токен використаним і повертає false, якщо це сталося раніше ніж gracePeriod тому.
 	MarkSessionRotated(ctx context.Context, sessionID uuid.UUID, gracePeriod time.Duration) (bool, error)
 	DeleteSessionFamily(ctx context.Context, sessionID uuid.UUID) error
+	// DeleteUserSessionFamily видаляє ланцюжок за family_id, лише якщо він належить користувачу.
+	DeleteUserSessionFamily(ctx context.Context, userID uuid.UUID, familyID uuid.UUID) error
 	DeleteOtherSessionFamilies(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) error
 	DeleteStaleSessions(ctx context.Context, userID uuid.UUID, rotatedRetention time.Duration) error
 
@@ -65,6 +69,8 @@ type IAuthService interface {
 	Logout(ctx context.Context, sessionID uuid.UUID) error
 	GetProfile(ctx context.Context, userID uuid.UUID) (*User, error)
 	ChangePassword(ctx context.Context, userID uuid.UUID, input *ChangePasswordInput) error
+	GetActiveSessions(ctx context.Context, userID, currentSessionID uuid.UUID) ([]ActiveSession, error)
+	RevokeSession(ctx context.Context, userID, familyID uuid.UUID) error
 	RevokeOtherSessions(ctx context.Context, userID, currentSessionID uuid.UUID) error
 
 	GetTwoFactorConfig(ctx context.Context, userID uuid.UUID) (*TwoFactorConfig, error)
@@ -79,6 +85,8 @@ type IAuthHandler interface {
 	Logout(w http.ResponseWriter, r *http.Request)
 	GetMe(w http.ResponseWriter, r *http.Request)
 	Refresh(w http.ResponseWriter, r *http.Request)
+	GetSessions(w http.ResponseWriter, r *http.Request)
+	RevokeSession(w http.ResponseWriter, r *http.Request)
 	RevokeAllSessions(w http.ResponseWriter, r *http.Request)
 
 	GetTwoFactorConfig(w http.ResponseWriter, r *http.Request)

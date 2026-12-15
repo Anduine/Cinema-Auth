@@ -38,6 +38,15 @@ type Session struct {
 	CreatedAt time.Time
 }
 
+// ActiveSession — один вхід користувача (ланцюжок ротацій), а не окремий refresh токен.
+type ActiveSession struct {
+	ID           uuid.UUID `json:"id"` // family_id: не змінюється при оновленні токенів
+	UserAgent    string    `json:"userAgent"`
+	ClientIP     string    `json:"clientIp"`
+	LastActiveAt time.Time `json:"lastActiveAt"` // останній вхід або оновлення токенів
+	IsCurrent    bool      `json:"isCurrent"`
+}
+
 type TokenPair struct {
 	AccessToken  string
 	RefreshToken string

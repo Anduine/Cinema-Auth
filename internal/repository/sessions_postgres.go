@@ -35,6 +35,44 @@ func (r *postgresAuthRepo) GetSessionByTokenHash(ctx context.Context, hash strin
 	return session, nil
 }
 
+// GetActiveSessions: паралельні оновлення можуть лишити в ланцюжку кілька чинних токенів, тому береться найновіший.
+// Приведення created_at до timestamptz враховує часовий пояс БД, у якому його записав DEFAULT.
+func (r *postgresAuthRepo) GetActiveSessions(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) ([]domain.ActiveSession, error) {
+	query := `
+		SELECT family_id, user_agent, client_ip, last_active_at, is_current
+		FROM (
+			SELECT DISTINCT ON (family_id)
+				family_id, user_agent, client_ip,
+				created_at::timestamptz AS last_active_at,
+				family_id IS NOT DISTINCT FROM (SELECT family_id FROM auth.sessions WHERE id = $2) AS is_current
+			FROM auth.sessions
+			WHERE user_id = $1 AND rotated_at IS NULL AND expires_at > $3
+			ORDER BY family_id, created_at DESC, id DESC
+		) AS active
+		ORDER BY is_current DESC, last_active_at DESC, family_id DESC
+	`
+
+	rows, err := r.db.QueryContext(ctx, query, userID, currentSessionID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	sessions := []domain.ActiveSession{}
+	for rows.Next() {
+		var session domain.ActiveSession
+		if err := rows.Scan(
+			&session.ID, &session.UserAgent, &session.ClientIP,
+			&session.LastActiveAt, &session.IsCurrent,
+		); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, session)
+	}
+
+	return sessions, rows.Err()
+}
+
 func (r *postgresAuthRepo) CreateSession(ctx context.Context, session *domain.Session) error {
 	query := `
 		INSERT INTO auth.sessions (id, user_id, family_id, token_hash, user_agent, client_ip, expires_at)
@@ -78,6 +116,13 @@ func (r *postgresAuthRepo) DeleteSessionFamily(ctx context.Context, sessionID uu
 	`
 
 	_, err := r.db.ExecContext(ctx, query, sessionID)
+	return err
+}
+
+func (r *postgresAuthRepo) DeleteUserSessionFamily(ctx context.Context, userID uuid.UUID, familyID uuid.UUID) error {
+	query := `DELETE FROM auth.sessions WHERE user_id = $1 AND family_id = $2`
+
+	_, err := r.db.ExecContext(ctx, query, userID, familyID)
 	return err
 }
 

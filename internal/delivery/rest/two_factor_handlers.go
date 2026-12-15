@@ -84,7 +84,7 @@ func (h *AuthHandler) VerifyCodeForLogin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	user, tokens, err := h.service.VerifyTwoFactor(r.Context(), input.SessionID, input.Code, r.UserAgent(), r.RemoteAddr)
+	user, tokens, err := h.service.VerifyTwoFactor(r.Context(), input.SessionID, input.Code, r.UserAgent(), clientIPFromRequest(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrInvalidTwoFactorSession):

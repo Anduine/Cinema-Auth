@@ -264,6 +264,15 @@ func (s *AuthService) GetProfile(ctx context.Context, userID uuid.UUID) (*domain
 	return s.repo.GetUserByID(ctx, userID)
 }
 
+func (s *AuthService) GetActiveSessions(ctx context.Context, userID, currentSessionID uuid.UUID) ([]domain.ActiveSession, error) {
+	return s.repo.GetActiveSessions(ctx, userID, currentSessionID)
+}
+
+// RevokeSession ідемпотентний: якщо сесію вже завершено, це не помилка.
+func (s *AuthService) RevokeSession(ctx context.Context, userID, familyID uuid.UUID) error {
+	return s.repo.DeleteUserSessionFamily(ctx, userID, familyID)
+}
+
 func (s *AuthService) RevokeOtherSessions(ctx context.Context, userID, currentSessionID uuid.UUID) error {
 	return s.repo.DeleteOtherSessionFamilies(ctx, userID, currentSessionID)
 }

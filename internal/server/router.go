@@ -47,6 +47,12 @@ func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager) *chi.Mux {
 
 			protected.Post("/password-change", h.ChangePassword)
 
+			// Активні сесії користувача
+			protected.Get("/sessions", h.GetSessions)
+
+			// Завершити одну сесію
+			protected.Delete("/sessions/{id}", h.RevokeSession)
+
 			// Завершити всі інші сесії (крім поточної)
 			protected.Post("/sessions/revoke-all", h.RevokeAllSessions)
 

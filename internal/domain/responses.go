@@ -25,6 +25,11 @@ type LoginVerifyCodeResponse struct {
 	Email          string `json:"email"`
 }
 
+type SessionsResponse struct {
+	Message string          `json:"message"`
+	Data    []ActiveSession `json:"data"`
+}
+
 type TwoFactorConfigResponse struct {
 	Message string           `json:"message"`
 	Data    *TwoFactorConfig `json:"data"`

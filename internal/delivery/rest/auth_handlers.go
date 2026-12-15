@@ -12,6 +12,7 @@ import (
 	"auth-service/internal/service"
 	"auth-service/pkg/middleware"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
@@ -52,7 +53,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userAgent := r.UserAgent()
-	clientIP := r.RemoteAddr
+	clientIP := clientIPFromRequest(r)
 
 	user, tokens, err := h.service.Register(r.Context(), input, userAgent, clientIP)
 	if err != nil {
@@ -90,7 +91,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userAgent := r.UserAgent()
-	clientIP := r.RemoteAddr
+	clientIP := clientIPFromRequest(r)
 
 	result, err := h.service.Login(r.Context(), input, userAgent, clientIP)
 	if err != nil {
@@ -214,7 +215,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userAgent := r.UserAgent()
-	clientIP := r.RemoteAddr
+	clientIP := clientIPFromRequest(r)
 
 	tokens, err := h.service.RefreshTokens(r.Context(), cookie.Value, userAgent, clientIP)
 	if err != nil {
@@ -234,6 +235,54 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	h.setTokenCookies(w, tokens)
 	slog.Debug("Refresh: токени оновлено:", "clientIP", clientIP)
 	responseHTTP.JSONRespMessage(w, "Токени оновлено", http.StatusOK)
+}
+
+func (h *AuthHandler) GetSessions(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.UserIDFromRequest(r)
+	sessionID := middleware.SessionIDFromRequest(r)
+
+	if userID == uuid.Nil || sessionID == uuid.Nil {
+		slog.Debug("GetSessions: Помилка авторизації:", "userID", userID, "sessionID", sessionID)
+		responseHTTP.JSONError(w, "Помилка авторизації", http.StatusUnauthorized)
+		return
+	}
+
+	sessions, err := h.service.GetActiveSessions(r.Context(), userID, sessionID)
+	if err != nil {
+		slog.Error("GetSessions: Помилка при отриманні сесій:", "userID", userID, "error", err.Error())
+		responseHTTP.JSONError(w, "Помилка при отриманні сесій", http.StatusInternalServerError)
+		return
+	}
+
+	responseHTTP.JSONResp(w, &domain.SessionsResponse{
+		Message: "Активні сесії",
+		Data:    sessions,
+	}, http.StatusOK)
+}
+
+func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.UserIDFromRequest(r)
+	if userID == uuid.Nil {
+		slog.Debug("RevokeSession: Помилка авторизації")
+		responseHTTP.JSONError(w, "Помилка авторизації", http.StatusUnauthorized)
+		return
+	}
+
+	familyID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		slog.Debug("RevokeSession: Неправильний ID сесії:", "error", err.Error())
+		responseHTTP.JSONError(w, "Неправильний ID сесії", http.StatusBadRequest)
+		return
+	}
+
+	if err := h.service.RevokeSession(r.Context(), userID, familyID); err != nil {
+		slog.Error("RevokeSession: Помилка при завершенні сеансу:", "userID", userID, "familyID", familyID, "error", err.Error())
+		responseHTTP.JSONError(w, "Помилка при завершенні сеансу", http.StatusInternalServerError)
+		return
+	}
+
+	slog.Debug("RevokeSession: Сеанс завершено", "userID", userID, "familyID", familyID)
+	responseHTTP.JSONRespMessage(w, "Сеанс успішно завершено", http.StatusOK)
 }
 
 func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
