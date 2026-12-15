@@ -33,7 +33,7 @@ func (c *HTTPClient) CreateProfile(ctx context.Context, reqPayload domain.Create
 		return fmt.Errorf("marshal profile request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/api/v1/interaction/internal/profiles", c.baseURL)
+	url := fmt.Sprintf("%s/api/v1/interaction/internal/users/profile", c.baseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)

@@ -42,7 +42,7 @@ func JSONRespMessage(w http.ResponseWriter, message string, code int) {
 	}
 }
 
-func DecodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+func DecodeJSONBody(r *http.Request, dst any) error {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 

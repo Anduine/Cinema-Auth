@@ -60,6 +60,8 @@ func (s *Consumer) Subscribe(ctx context.Context, cfg broker.SubscriptionConfig,
 
 	go s.workerLoop(ctx, deliveries, handler)
 
+	slog.Info("Успішне підключення до RabbitMQ")
+
 	return nil
 }
 
