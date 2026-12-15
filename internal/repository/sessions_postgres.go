@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"auth-service/internal/domain"
 
@@ -12,21 +13,21 @@ import (
 
 func (r *postgresAuthRepo) GetSessionByTokenHash(ctx context.Context, hash string) (*domain.Session, error) {
 	query := `
-		SELECT id, user_id, token_hash, user_agent, client_ip, expires_at, created_at
+		SELECT id, user_id, family_id, token_hash, user_agent, client_ip, expires_at, created_at
 		FROM auth.sessions
 		WHERE token_hash = $1
 	`
 
 	session := &domain.Session{}
 	err := r.db.QueryRowContext(ctx, query, hash).Scan(
-		&session.ID, &session.UserID, &session.TokenHash,
+		&session.ID, &session.UserID, &session.FamilyID, &session.TokenHash,
 		&session.UserAgent, &session.ClientIP,
 		&session.ExpiresAt, &session.CreatedAt,
 	)
 
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, errors.New("сесію не знайдено")
+			return nil, domain.ErrSessionNotFound
 		}
 		return nil, err
 	}
@@ -36,35 +37,70 @@ func (r *postgresAuthRepo) GetSessionByTokenHash(ctx context.Context, hash strin
 
 func (r *postgresAuthRepo) CreateSession(ctx context.Context, session *domain.Session) error {
 	query := `
-		INSERT INTO auth.sessions (id, user_id, token_hash, user_agent, client_ip, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO auth.sessions (id, user_id, family_id, token_hash, user_agent, client_ip, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`
 
 	_, err := r.db.ExecContext(
 		ctx, query,
-		session.ID, session.UserID, session.TokenHash,
+		session.ID, session.UserID, session.FamilyID, session.TokenHash,
 		session.UserAgent, session.ClientIP, session.ExpiresAt,
 	)
 
 	return err
 }
 
-func (r *postgresAuthRepo) DeleteSession(ctx context.Context, sessionID uuid.UUID) error {
+// MarkSessionRotated атомарний: за паралельних запитів rotated_at встановлює лише перший.
+func (r *postgresAuthRepo) MarkSessionRotated(ctx context.Context, sessionID uuid.UUID, gracePeriod time.Duration) (bool, error) {
+	query := `
+		UPDATE auth.sessions
+		SET rotated_at = COALESCE(rotated_at, now())
+		WHERE id = $1
+		RETURNING rotated_at >= now() - make_interval(secs => $2)
+	`
+
+	var withinGrace bool
+	err := r.db.QueryRowContext(ctx, query, sessionID, gracePeriod.Seconds()).Scan(&withinGrace)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, domain.ErrSessionNotFound
+		}
+		return false, err
+	}
+
+	return withinGrace, nil
+}
+
+func (r *postgresAuthRepo) DeleteSessionFamily(ctx context.Context, sessionID uuid.UUID) error {
 	query := `
 		DELETE FROM auth.sessions
-		WHERE id = $1
+		WHERE family_id = (SELECT family_id FROM auth.sessions WHERE id = $1)
 	`
 
 	_, err := r.db.ExecContext(ctx, query, sessionID)
 	return err
 }
 
-func (r *postgresAuthRepo) DeleteAllExceptSessions(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) error {
+// DeleteOtherSessionFamilies порівнює саме family_id: сесія з access токена могла вже пройти ротацію.
+// IS DISTINCT FROM: якщо поточної сесії вже немає, видаляються всі.
+func (r *postgresAuthRepo) DeleteOtherSessionFamilies(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) error {
 	query := `
 		DELETE FROM auth.sessions
-		WHERE user_id = $1 AND id != $2
+		WHERE user_id = $1
+			AND family_id IS DISTINCT FROM (SELECT family_id FROM auth.sessions WHERE id = $2)
 	`
 
 	_, err := r.db.ExecContext(ctx, query, userID, currentSessionID)
+	return err
+}
+
+func (r *postgresAuthRepo) DeleteStaleSessions(ctx context.Context, userID uuid.UUID, rotatedRetention time.Duration) error {
+	query := `
+		DELETE FROM auth.sessions
+		WHERE user_id = $1
+			AND (expires_at < $2 OR rotated_at < now() - make_interval(secs => $3))
+	`
+
+	_, err := r.db.ExecContext(ctx, query, userID, time.Now(), rotatedRetention.Seconds())
 	return err
 }

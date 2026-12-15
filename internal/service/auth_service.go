@@ -18,6 +18,15 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+const (
+	// Протягом цього часу старий refresh токен ще приймається: паралельні вкладки
+	// та серверний рендер можуть надіслати його одночасно.
+	refreshGracePeriod = 30 * time.Second
+
+	// Скільки зберігати використані токени, щоб розпізнати їх повторне використання.
+	rotatedSessionRetention = 7 * 24 * time.Hour
+)
+
 type AuthService struct {
 	repo              domain.IAuthRepository
 	verifyStore       domain.VerificationStore
@@ -155,7 +164,6 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, userAg
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(input.Password)); err != nil {
-		slog.Debug("Service.Login:", "user.PasswordHash", user.PasswordHash, "input.Password", input.Password)
 		return nil, fmt.Errorf("неправильний email або пароль: %w", err)
 	}
 
@@ -181,13 +189,8 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, userAg
 	}, nil
 }
 
-func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
-	hash := s.hashToken(refreshToken)
-	session, err := s.repo.GetSessionByTokenHash(ctx, hash)
-	if err != nil {
-		return nil
-	}
-	return s.repo.DeleteSession(ctx, session.ID)
+func (s *AuthService) Logout(ctx context.Context, sessionID uuid.UUID) error {
+	return s.repo.DeleteSessionFamily(ctx, sessionID)
 }
 
 func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, input *domain.ChangePasswordInput) error {
@@ -215,27 +218,46 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 	return s.repo.ChangePassword(ctx, userID, string(hashPassword))
 }
 
+// RefreshTokens повертає ErrInvalidRefreshToken або ErrRefreshTokenReused, лише коли токен справді недійсний.
+// Будь-яка інша помилка — тимчасовий збій, і сесія користувача лишається чинною.
 func (s *AuthService) RefreshTokens(ctx context.Context, refreshToken string, userAgent, clientIP string) (*domain.TokenPair, error) {
-	hash := s.hashToken(refreshToken)
-
-	session, err := s.repo.GetSessionByTokenHash(ctx, hash)
+	session, err := s.repo.GetSessionByTokenHash(ctx, s.hashToken(refreshToken))
 	if err != nil {
-		return nil, fmt.Errorf("недійсний refresh токен: %v", err)
+		if errors.Is(err, domain.ErrSessionNotFound) {
+			return nil, domain.ErrInvalidRefreshToken
+		}
+		return nil, fmt.Errorf("отримання сесії: %w", err)
 	}
 
 	if session.ExpiresAt.Before(time.Now()) {
-		_ = s.repo.DeleteSession(ctx, session.ID)
-		return nil, fmt.Errorf("термін дії refresh токена вичерпано: %v", err)
+		return nil, domain.ErrInvalidRefreshToken
 	}
 
 	user, err := s.repo.GetUserByID(ctx, session.UserID)
 	if err != nil {
-		return nil, fmt.Errorf("користувача не знайдено: %v", err)
+		if errors.Is(err, domain.ErrUserNotFound) {
+			return nil, domain.ErrInvalidRefreshToken
+		}
+		return nil, fmt.Errorf("отримання користувача: %w", err)
 	}
 
-	_ = s.repo.DeleteSession(ctx, session.ID)
+	withinGrace, err := s.repo.MarkSessionRotated(ctx, session.ID, refreshGracePeriod)
+	if err != nil {
+		if errors.Is(err, domain.ErrSessionNotFound) {
+			return nil, domain.ErrInvalidRefreshToken
+		}
+		return nil, fmt.Errorf("ротація сесії: %w", err)
+	}
 
-	return s.createSession(ctx, user, userAgent, clientIP)
+	if !withinGrace {
+		slog.Warn("повторне використання refresh токена, відкликаємо ланцюжок сесій", "userID", user.ID, "familyID", session.FamilyID)
+		if err := s.repo.DeleteSessionFamily(ctx, session.ID); err != nil {
+			return nil, fmt.Errorf("відкликання ланцюжка сесій: %w", err)
+		}
+		return nil, domain.ErrRefreshTokenReused
+	}
+
+	return s.issueSession(ctx, user, session.FamilyID, userAgent, clientIP)
 }
 
 func (s *AuthService) GetProfile(ctx context.Context, userID uuid.UUID) (*domain.User, error) {
@@ -243,15 +265,19 @@ func (s *AuthService) GetProfile(ctx context.Context, userID uuid.UUID) (*domain
 }
 
 func (s *AuthService) RevokeOtherSessions(ctx context.Context, userID, currentSessionID uuid.UUID) error {
-	err := s.repo.DeleteAllExceptSessions(ctx, userID, currentSessionID)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return s.repo.DeleteOtherSessionFamilies(ctx, userID, currentSessionID)
 }
 
+// createSession починає новий ланцюжок сесій (вхід або реєстрація).
 func (s *AuthService) createSession(ctx context.Context, user *domain.User, userAgent, clientIP string) (*domain.TokenPair, error) {
+	return s.issueSession(ctx, user, uuid.New(), userAgent, clientIP)
+}
+
+func (s *AuthService) issueSession(ctx context.Context, user *domain.User, familyID uuid.UUID, userAgent, clientIP string) (*domain.TokenPair, error) {
+	if err := s.repo.DeleteStaleSessions(ctx, user.ID, rotatedSessionRetention); err != nil {
+		slog.Warn("не вдалося очистити застарілі сесії", "userID", user.ID, "error", err)
+	}
+
 	sessionID, _ := uuid.NewV7()
 
 	rawRefreshToken, _ := uuid.NewV7()
@@ -259,6 +285,7 @@ func (s *AuthService) createSession(ctx context.Context, user *domain.User, user
 	session := &domain.Session{
 		ID:        sessionID,
 		UserID:    user.ID,
+		FamilyID:  familyID,
 		TokenHash: s.hashToken(rawRefreshToken.String()),
 		UserAgent: userAgent,
 		ClientIP:  clientIP,

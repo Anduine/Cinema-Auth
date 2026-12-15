@@ -19,8 +19,11 @@ type IAuthRepository interface {
 
 	GetSessionByTokenHash(ctx context.Context, hash string) (*Session, error)
 	CreateSession(ctx context.Context, session *Session) error
-	DeleteSession(ctx context.Context, sessionID uuid.UUID) error
-	DeleteAllExceptSessions(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) error
+	// MarkSessionRotated позначає токен використаним і повертає false, якщо це сталося раніше ніж gracePeriod тому.
+	MarkSessionRotated(ctx context.Context, sessionID uuid.UUID, gracePeriod time.Duration) (bool, error)
+	DeleteSessionFamily(ctx context.Context, sessionID uuid.UUID) error
+	DeleteOtherSessionFamilies(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) error
+	DeleteStaleSessions(ctx context.Context, userID uuid.UUID, rotatedRetention time.Duration) error
 
 	GetTwoFactorConfig(ctx context.Context, userID uuid.UUID) (*TwoFactorConfig, error)
 	UpsertTwoFactorConfig(ctx context.Context, cfg *TwoFactorConfig) error
@@ -59,7 +62,7 @@ type IAuthService interface {
 	Login(ctx context.Context, input LoginInput, userAgent, clientIP string) (*LoginResult, error)
 	VerifyTwoFactor(ctx context.Context, sessionID, code, userAgent, clientIP string) (*User, *TokenPair, error)
 	RefreshTokens(ctx context.Context, refreshToken string, userAgent, clientIP string) (*TokenPair, error)
-	Logout(ctx context.Context, refreshToken string) error
+	Logout(ctx context.Context, sessionID uuid.UUID) error
 	GetProfile(ctx context.Context, userID uuid.UUID) (*User, error)
 	ChangePassword(ctx context.Context, userID uuid.UUID, input *ChangePasswordInput) error
 	RevokeOtherSessions(ctx context.Context, userID, currentSessionID uuid.UUID) error

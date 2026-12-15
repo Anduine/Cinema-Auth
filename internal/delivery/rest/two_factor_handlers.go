@@ -142,7 +142,7 @@ func (h *AuthHandler) UpdateTwoFactorConfig(w http.ResponseWriter, r *http.Reque
 	}
 
 	if input.Method != "" && input.Method != domain.TwoFactorMethodEmail &&
-		input.Method != domain.TwoFactorMethodTelegram && input.Method != domain.TwoFactorMethodSMS {
+		input.Method != domain.TwoFactorMethodTelegram {
 		slog.Debug("UpdateTwoFactorConfig: Непідтримуваний метод:", "method", input.Method)
 		responseHTTP.JSONError(w, "Непідтримуваний метод двофакторної аутентифікації", http.StatusBadRequest)
 		return

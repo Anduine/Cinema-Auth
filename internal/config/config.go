@@ -37,6 +37,7 @@ type TokensConfig struct {
 	SecretJWTKey    string        `yaml:"secret_jwt_key" env:"SECRET_JWT_KEY"`
 	AccessTokenTTL  time.Duration `yaml:"access_token_ttl" env:"ACCESS_TOKEN_TTL"`
 	RefreshTokenTTL time.Duration `yaml:"refresh_token_ttl" env:"REFRESH_TOKEN_TTL"`
+	CookieSecure    bool          `yaml:"cookie_secure" env:"COOKIE_SECURE" env-default:"false"` // true для HTTPS
 }
 
 type DBConfig struct {

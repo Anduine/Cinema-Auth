@@ -12,7 +12,6 @@ const (
 
 	TwoFactorMethodEmail    = "email"
 	TwoFactorMethodTelegram = "telegram"
-	TwoFactorMethodSMS      = "sms"
 
 	MinPasswordLength = 6
 	MaxPasswordBytes  = 72 // обмеження bcrypt
@@ -31,6 +30,7 @@ type User struct {
 type Session struct {
 	ID        uuid.UUID
 	UserID    uuid.UUID
+	FamilyID  uuid.UUID // спільний для всіх сесій, отриманих ротацією після одного входу
 	TokenHash string
 	UserAgent string
 	ClientIP  string
@@ -47,7 +47,7 @@ type TokenPair struct {
 type TwoFactorConfig struct {
 	UserID    uuid.UUID `json:"userId"`
 	IsEnabled bool      `json:"isEnabled"`
-	Method    string    `json:"method"` // 'email' | 'telegram' | 'sms'
+	Method    string    `json:"method"` // 'email' | 'telegram'
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }

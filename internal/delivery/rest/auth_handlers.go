@@ -15,14 +15,24 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	accessTokenCookie  = "access_token"
+	refreshTokenCookie = "refresh_token"
+
+	// Раніше refresh токен видавався з цим шляхом. Таку куку треба видаляти окремо,
+	// інакше браузер надсилатиме її разом з новою.
+	legacyRefreshCookiePath = "/api/v1/auth/refresh"
+)
+
 type AuthHandler struct {
 	service         *service.AuthService
 	accessTokenTTL  time.Duration
 	refreshTokenTTL time.Duration
+	cookieSecure    bool
 }
 
-func NewAuthHandler(service *service.AuthService, accessTokenTTL time.Duration, refreshTokenTTL time.Duration) *AuthHandler {
-	return &AuthHandler{service: service, accessTokenTTL: accessTokenTTL, refreshTokenTTL: refreshTokenTTL}
+func NewAuthHandler(service *service.AuthService, accessTokenTTL time.Duration, refreshTokenTTL time.Duration, cookieSecure bool) *AuthHandler {
+	return &AuthHandler{service: service, accessTokenTTL: accessTokenTTL, refreshTokenTTL: refreshTokenTTL, cookieSecure: cookieSecure}
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
@@ -113,13 +123,8 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie("refresh_token")
-	if err == nil {
-		// Якщо кука є, видаляємо сесію з БД
-		err = h.service.Logout(r.Context(), cookie.Value)
-		if err != nil {
-			slog.Debug("Logout: Помилка при видалені токену:", "error", err.Error())
-		}
+	if err := h.service.Logout(r.Context(), middleware.SessionIDFromRequest(r)); err != nil {
+		slog.Error("Logout: Помилка при видаленні сесії:", "error", err.Error())
 	}
 
 	h.clearTokenCookies(w)
@@ -201,7 +206,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie("refresh_token")
+	cookie, err := r.Cookie(refreshTokenCookie)
 	if err != nil {
 		slog.Debug("Refresh: Refresh токен відсутній:", "error", err.Error())
 		responseHTTP.JSONError(w, "Refresh токен відсутній", http.StatusUnauthorized)
@@ -213,6 +218,13 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	tokens, err := h.service.RefreshTokens(r.Context(), cookie.Value, userAgent, clientIP)
 	if err != nil {
+		// Тимчасовий збій не повинен розлогінювати: куки лишаються, клієнт спробує ще раз
+		if !errors.Is(err, domain.ErrInvalidRefreshToken) && !errors.Is(err, domain.ErrRefreshTokenReused) {
+			slog.Error("Refresh: Не вдалося оновити токени:", "error", err.Error())
+			responseHTTP.JSONError(w, "Не вдалося оновити токени, спробуйте пізніше", http.StatusServiceUnavailable)
+			return
+		}
+
 		h.clearTokenCookies(w)
 		slog.Debug("Refresh: Помилка при рефреші токену:", "error", err.Error())
 		responseHTTP.JSONError(w, "Помилка при рефреші токену", http.StatusUnauthorized)
@@ -246,47 +258,27 @@ func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *AuthHandler) setTokenCookies(w http.ResponseWriter, tokens *domain.TokenPair) {
-	// Access Token живе недовго
-	http.SetCookie(w, &http.Cookie{
-		Name:     "access_token",
-		Value:    tokens.AccessToken,
-		HttpOnly: true,
-		Secure:   false, // TODO: true для HTTPS
-		SameSite: http.SameSiteStrictMode,
-		Path:     "/",
-		MaxAge:   int(h.accessTokenTTL.Seconds()), // 15 хвилин
-	})
+	h.setCookie(w, accessTokenCookie, tokens.AccessToken, "/", int(h.accessTokenTTL.Seconds()))
 
-	// Refresh Token живе довго
-	http.SetCookie(w, &http.Cookie{
-		Name:     "refresh_token",
-		Value:    tokens.RefreshToken,
-		HttpOnly: true,
-		Secure:   false,
-		SameSite: http.SameSiteStrictMode,
-		Path:     "/api/v1/auth/refresh",           // Обмежуємо шлях, щоб не ганяти токен
-		MaxAge:   int(h.refreshTokenTTL.Seconds()), // 30 днів
-	})
+	// Шлях "/", щоб сервер Next.js міг оновити токени до рендера сторінки
+	h.setCookie(w, refreshTokenCookie, tokens.RefreshToken, "/", int(h.refreshTokenTTL.Seconds()))
+	h.setCookie(w, refreshTokenCookie, "", legacyRefreshCookiePath, -1)
 }
 
 func (h *AuthHandler) clearTokenCookies(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     "access_token",
-		Value:    "",
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteStrictMode,
-		Path:     "/",
-		MaxAge:   -1,
-	})
+	h.setCookie(w, accessTokenCookie, "", "/", -1)
+	h.setCookie(w, refreshTokenCookie, "", "/", -1)
+	h.setCookie(w, refreshTokenCookie, "", legacyRefreshCookiePath, -1)
+}
 
+func (h *AuthHandler) setCookie(w http.ResponseWriter, name, value, path string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     "refresh_token",
-		Value:    "",
+		Name:     name,
+		Value:    value,
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   h.cookieSecure,
 		SameSite: http.SameSiteStrictMode,
-		Path:     "/api/auth",
-		MaxAge:   -1,
+		Path:     path,
+		MaxAge:   maxAge,
 	})
 }

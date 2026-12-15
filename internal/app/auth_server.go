@@ -51,7 +51,7 @@ func Run(cfg *config.Config) {
 		jwtManager,
 	)
 
-	handler := rest.NewAuthHandler(authService, cfg.Tokens.AccessTokenTTL, cfg.Tokens.RefreshTokenTTL)
+	handler := rest.NewAuthHandler(authService, cfg.Tokens.AccessTokenTTL, cfg.Tokens.RefreshTokenTTL, cfg.Tokens.CookieSecure)
 	router := server.NewRouter(handler, jwtManager)
 
 	server.StartServer(ctx, cfg.Port, cfg.Timeout, router)

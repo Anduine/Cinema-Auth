@@ -12,6 +12,10 @@ var (
 	ErrSamePassword      = errors.New("new password is the same as the previous one")
 	ErrWrongPassword     = errors.New("current password is incorrect")
 
+	ErrSessionNotFound     = errors.New("session not found")
+	ErrInvalidRefreshToken = errors.New("invalid or expired refresh token")
+	ErrRefreshTokenReused  = errors.New("refresh token has already been used")
+
 	ErrTwoFactorConfigNotFound  = errors.New("two-factor config not found")
 	ErrTwoFactorRequired        = errors.New("two-factor authentication is required")
 	ErrInvalidTwoFactorSession  = errors.New("invalid or expired two-factor session")
