@@ -12,7 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager) *chi.Mux {
+func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager, internalAPIKey string) *chi.Mux {
 	r := chi.NewMux()
 
 	r.Route("/api/v1/auth", func(r chi.Router) {
@@ -33,6 +33,7 @@ func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager) *chi.Mux {
 
 			public.Post("/login", h.Login)
 			public.Post("/verify-2fa", h.VerifyCodeForLogin)
+			public.Post("/2fa/resend", h.ResendTwoFactorCode)
 
 			// Оновлення access токена за допомогою refresh токена з куки
 			public.Post("/refresh", h.Refresh)
@@ -49,18 +50,28 @@ func NewRouter(h *rest.AuthHandler, jwtManager *jwt.Manager) *chi.Mux {
 
 			// Активні сесії користувача
 			protected.Get("/sessions", h.GetSessions)
-
+			// Завершити всі інші сесії (крім поточної)
+			protected.Post("/sessions/revoke-all", h.RevokeAllSessions)
 			// Завершити одну сесію
 			protected.Delete("/sessions/{id}", h.RevokeSession)
 
-			// Завершити всі інші сесії (крім поточної)
-			protected.Post("/sessions/revoke-all", h.RevokeAllSessions)
+			protected.Route("/2fa", func(twoFactor chi.Router) {
+				twoFactor.Get("/config", h.GetTwoFactorConfig)
+				twoFactor.Post("/config", h.UpdateTwoFactorConfig)
+				twoFactor.Post("/verify-setup", h.VerifyTwoFactorSetup)
 
-			// Налаштування Двофакторної аутентифікації
-			protected.Get("/2fa/config", h.GetTwoFactorConfig)
-			protected.Post("/2fa/config", h.UpdateTwoFactorConfig)
-			protected.Post("/2fa/verify-setup", h.VerifyTwoFactorSetup)
+				// Прив'язка Telegram
+				twoFactor.Get("/status", h.GetTelegramSetupStatus)
+				twoFactor.Post("/telegram/init", h.InitTelegramLink)
+			})
 		})
+	})
+
+	// Запити від інших сервісів. api-gateway цей шлях не проксує.
+	r.Route("/api/v1/internal/auth", func(internal chi.Router) {
+		internal.Use(middleware.InternalAuthMiddleware(internalAPIKey))
+
+		internal.Post("/2fa/telegram/confirm", h.ConfirmTelegramLink)
 	})
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {

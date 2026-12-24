@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"auth-service/internal/domain"
+	"auth-service/internal/lib/clientIP"
 	"auth-service/internal/lib/responseHTTP"
 	"auth-service/internal/service"
 	"auth-service/pkg/middleware"
@@ -19,10 +20,6 @@ import (
 const (
 	accessTokenCookie  = "access_token"
 	refreshTokenCookie = "refresh_token"
-
-	// Раніше refresh токен видавався з цим шляхом. Таку куку треба видаляти окремо,
-	// інакше браузер надсилатиме її разом з новою.
-	legacyRefreshCookiePath = "/api/v1/auth/refresh"
 )
 
 type AuthHandler struct {
@@ -53,7 +50,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userAgent := r.UserAgent()
-	clientIP := clientIPFromRequest(r)
+	clientIP := clientIP.FromRequest(r)
 
 	user, tokens, err := h.service.Register(r.Context(), input, userAgent, clientIP)
 	if err != nil {
@@ -91,22 +88,33 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userAgent := r.UserAgent()
-	clientIP := clientIPFromRequest(r)
+	clientIP := clientIP.FromRequest(r)
 
 	result, err := h.service.Login(r.Context(), input, userAgent, clientIP)
 	if err != nil {
 		slog.Debug("Login: Помилка при логіні користувача:", "error", err.Error())
+		if errors.Is(err, domain.ErrRateLimitExceeded) {
+			responseHTTP.JSONError(w, "Код щойно надіслано. Зачекайте пів хвилини та спробуйте знову", http.StatusTooManyRequests)
+			return
+		}
 		responseHTTP.JSONError(w, "Неправильний email або пароль", http.StatusUnauthorized)
 		return
 	}
 
 	if result.RequiresTwoFA {
+		message := "На пошту надіслано код підтвердження входу."
+		if result.TwoFAMethod == domain.TwoFactorMethodTelegram {
+			message = "У Telegram надіслано код підтвердження входу."
+		}
+
 		responseHTTP.JSONResp(w, &domain.LoginVerifyCodeResponse{
-			Message:        "На пошту надіслано код підтвердження входу.",
+			Message:        message,
 			RequiresTwoFA:  true,
 			TwoFASessionID: result.TwoFASessionID,
 			TTLSeconds:     result.TTLSeconds,
 			Email:          result.User.Email,
+			TwoFAMethod:    result.TwoFAMethod,
+			ResendAfter:    result.ResendAfter,
 		}, http.StatusOK)
 		return
 	}
@@ -215,7 +223,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userAgent := r.UserAgent()
-	clientIP := clientIPFromRequest(r)
+	clientIP := clientIP.FromRequest(r)
 
 	tokens, err := h.service.RefreshTokens(r.Context(), cookie.Value, userAgent, clientIP)
 	if err != nil {
@@ -311,13 +319,11 @@ func (h *AuthHandler) setTokenCookies(w http.ResponseWriter, tokens *domain.Toke
 
 	// Шлях "/", щоб сервер Next.js міг оновити токени до рендера сторінки
 	h.setCookie(w, refreshTokenCookie, tokens.RefreshToken, "/", int(h.refreshTokenTTL.Seconds()))
-	h.setCookie(w, refreshTokenCookie, "", legacyRefreshCookiePath, -1)
 }
 
 func (h *AuthHandler) clearTokenCookies(w http.ResponseWriter) {
 	h.setCookie(w, accessTokenCookie, "", "/", -1)
 	h.setCookie(w, refreshTokenCookie, "", "/", -1)
-	h.setCookie(w, refreshTokenCookie, "", legacyRefreshCookiePath, -1)
 }
 
 func (h *AuthHandler) setCookie(w http.ResponseWriter, name, value, path string, maxAge int) {

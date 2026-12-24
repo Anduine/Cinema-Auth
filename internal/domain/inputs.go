@@ -40,7 +40,23 @@ type CreateProfileRequest struct {
 
 type UpdateTwoFactorConfigInput struct {
 	IsEnabled bool   `json:"isEnabled"`
-	Method    string `json:"method"` // 'email' | 'telegram' | 'sms'
+	Method    string `json:"method"` // увімкнення: лише 'email', telegram вмикається через /2fa/telegram/init
+	Password  string `json:"password"`
+}
+
+type InitTelegramInput struct {
+	Password string `json:"password"`
+}
+
+// ConfirmTelegramInput надсилає notification, коли користувач натиснув Start у боті.
+type ConfirmTelegramInput struct {
+	Token    string `json:"token"`
+	ChatID   int64  `json:"chatId"`
+	Username string `json:"username"`
+}
+
+type ResendTwoFactorInput struct {
+	SessionID string `json:"sessionId"`
 }
 
 type VerifyTwoFactorInput struct {

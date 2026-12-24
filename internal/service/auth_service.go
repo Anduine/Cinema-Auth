@@ -33,6 +33,7 @@ type AuthService struct {
 	interactionClient domain.InteractionClient
 	producer          broker.Producer
 	jwtManager        *jwt.Manager
+	telegramBot       string // ім'я бота без @
 }
 
 func NewAuthService(
@@ -41,6 +42,7 @@ func NewAuthService(
 	interactionClient domain.InteractionClient,
 	producer broker.Producer,
 	jwtManager *jwt.Manager,
+	telegramBot string,
 ) *AuthService {
 	return &AuthService{
 		repo:              repo,
@@ -48,6 +50,7 @@ func NewAuthService(
 		interactionClient: interactionClient,
 		producer:          producer,
 		jwtManager:        jwtManager,
+		telegramBot:       strings.TrimPrefix(strings.TrimSpace(telegramBot), "@"),
 	}
 }
 
@@ -172,9 +175,9 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, userAg
 		return nil, err
 	}
 
-	// Двофакторна аутентифікація увімкнута — надсилаємо код на пошту і не видаємо токени ще.
+	// Двофакторна аутентифікація увімкнута — надсилаємо код обраним каналом і ще не видаємо токени
 	if cfg != nil && cfg.IsEnabled {
-		return s.initiateTwoFactorLogin(ctx, user)
+		return s.initiateTwoFactorLogin(ctx, user, cfg)
 	}
 
 	pair, err := s.createSession(ctx, user, userAgent, clientIP)

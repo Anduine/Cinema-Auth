@@ -1,4 +1,4 @@
-package rest
+package clientIP
 
 import (
 	"net"
@@ -7,10 +7,10 @@ import (
 	"strings"
 )
 
-// clientIPFromRequest визначає IP клієнта за X-Forwarded-For: RemoteAddr тут завжди належить api-gateway.
+// Визначає IP клієнта за X-Forwarded-For: RemoteAddr тут завжди належить api-gateway.
 // Список читається справа наліво, бо ліву частину клієнт може підробити, а внутрішні адреси — це наші проксі.
 // Якщо публічної адреси немає (локальна розробка), береться найперша.
-func clientIPFromRequest(r *http.Request) string {
+func FromRequest(r *http.Request) string {
 	forwarded := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 
 	firstIP := ""

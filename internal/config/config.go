@@ -25,6 +25,7 @@ type Config struct {
 	DB             DBConfig       `yaml:"db"`
 	RabbitMQ       RabbitMQConfig `yaml:"rabbitmq"`
 	Redis          Redis          `yaml:"redis"`
+	Telegram       TelegramConfig `yaml:"telegram"`
 }
 
 type LoggerConfig struct {
@@ -61,6 +62,10 @@ type Redis struct {
 	MaxRetries   int           `yaml:"max_retries" env:"REDIS_MAX_RETRIES" env-default:"3"`
 	ReadTimeout  time.Duration `yaml:"read_timeout" env:"REDIS_READ_TIMEOUT" env-default:"10s"`
 	WriteTimeout time.Duration `yaml:"write_timeout" env:"REDIS_WRITE_TIMEOUT" env-default:"10s"`
+}
+
+type TelegramConfig struct {
+	BotUsername string `yaml:"bot_username" env:"TELEGRAM_BOT_USERNAME"` // без @
 }
 
 // hierarchy: environment > .env > yaml-file > env-default.
@@ -139,6 +144,7 @@ func (c *Config) validate() {
 		{"DB_PASSWORD", c.DB.Password},
 		{"RABBITMQ_URL", c.RabbitMQ.URL},
 		{"REDIS_ADDRESS", c.Redis.Address},
+		{"TELEGRAM_BOT_USERNAME", c.Telegram.BotUsername},
 	} {
 		if setting.value == "" {
 			slog.Warn("setting is empty", "env", setting.env)

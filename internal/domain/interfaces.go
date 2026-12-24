@@ -30,7 +30,9 @@ type IAuthRepository interface {
 	DeleteStaleSessions(ctx context.Context, userID uuid.UUID, rotatedRetention time.Duration) error
 
 	GetTwoFactorConfig(ctx context.Context, userID uuid.UUID) (*TwoFactorConfig, error)
+	// UpsertTwoFactorConfig повертає ErrTelegramAlreadyLinked, якщо цей чат належить іншому користувачу.
 	UpsertTwoFactorConfig(ctx context.Context, cfg *TwoFactorConfig) error
+	IsTelegramLinkedToOther(ctx context.Context, chatID int64, userID uuid.UUID) (bool, error)
 }
 
 type VerificationStore interface {
@@ -44,16 +46,28 @@ type VerificationStore interface {
 	SetTwoFactorSession(ctx context.Context, sessionID string, userID uuid.UUID, ttl time.Duration) error
 	GetTwoFactorSessionUserID(ctx context.Context, sessionID string) (uuid.UUID, error)
 	SaveTwoFactorCode(ctx context.Context, sessionID, code string, ttl time.Duration) error
-	VerifyAndConsumeTwoFactorCode(ctx context.Context, sessionID, code string) error
+	VerifyAndConsumeTwoFactorCode(ctx context.Context, sessionID string, userID uuid.UUID, code string) error
 	DeleteTwoFactorSession(ctx context.Context, sessionID string) error
 
+	// AcquireTwoFactorSend повертає false, якщо код цьому користувачу надсилали менше ніж cooldown тому.
+	AcquireTwoFactorSend(ctx context.Context, userID uuid.UUID, cooldown time.Duration) (bool, error)
+	ReleaseTwoFactorSend(ctx context.Context, userID uuid.UUID) error
+
 	// Налаштування Двофакторної аутентифікації (підтвердження увімкнення) — зв'язано з userID
-	SetTwoFactorPending(ctx context.Context, userID uuid.UUID, ttl time.Duration) error
-	SaveTwoFactorPendingCode(ctx context.Context, userID uuid.UUID, code string, ttl time.Duration) error
-	SaveTwoFactorPendingMethod(ctx context.Context, userID uuid.UUID, method string, ttl time.Duration) error
-	GetTwoFactorPending(ctx context.Context, userID uuid.UUID) (code, method string, ok bool, err error)
+	SaveTwoFactorPending(ctx context.Context, userID uuid.UUID, pending TwoFactorPending, code string, ttl time.Duration) error
+	// GetTwoFactorPending повертає ErrTwoFactorSetupNotPending, якщо код не очікується.
+	GetTwoFactorPending(ctx context.Context, userID uuid.UUID) (*TwoFactorPending, error)
 	VerifyTwoFactorPendingCode(ctx context.Context, userID uuid.UUID, code string) error
-	DeleteTwoFactorPending(ctx context.Context, userID uuid.UUID) error
+
+	// Прив'язка Telegram: зберігається лише хеш одноразового токена з посилання
+	SaveTelegramLink(ctx context.Context, userID uuid.UUID, tokenHash string, ttl time.Duration) error
+	// ConsumeTelegramLink гасить токен, але HasTelegramLink лишається true до виклику ReleaseTelegramLink.
+	ConsumeTelegramLink(ctx context.Context, tokenHash string) (uuid.UUID, error)
+	ReleaseTelegramLink(ctx context.Context, userID uuid.UUID) error
+	HasTelegramLink(ctx context.Context, userID uuid.UUID) (bool, error)
+
+	// ResetTwoFactorSetup скасовує розпочате увімкнення будь-яким методом.
+	ResetTwoFactorSetup(ctx context.Context, userID uuid.UUID) error
 }
 
 // http client for interaction service
@@ -76,6 +90,10 @@ type IAuthService interface {
 	GetTwoFactorConfig(ctx context.Context, userID uuid.UUID) (*TwoFactorConfig, error)
 	UpdateTwoFactorConfig(ctx context.Context, userID uuid.UUID, input UpdateTwoFactorConfigInput) (*TwoFactorConfig, error)
 	VerifyTwoFactorSetup(ctx context.Context, userID uuid.UUID, code string) (*TwoFactorConfig, error)
+	ResendTwoFactorCode(ctx context.Context, sessionID string) (*LoginResult, error)
+	InitTelegramLink(ctx context.Context, userID uuid.UUID, password string) (*TelegramLink, error)
+	ConfirmTelegramLink(ctx context.Context, input ConfirmTelegramInput) error
+	GetTelegramSetupStatus(ctx context.Context, userID uuid.UUID) (*TelegramSetupStatus, error)
 }
 
 type IAuthHandler interface {

@@ -49,10 +49,11 @@ func Run(cfg *config.Config) {
 		interactionClient,
 		producer,
 		jwtManager,
+		cfg.Telegram.BotUsername,
 	)
 
 	handler := rest.NewAuthHandler(authService, cfg.Tokens.AccessTokenTTL, cfg.Tokens.RefreshTokenTTL, cfg.Tokens.CookieSecure)
-	router := server.NewRouter(handler, jwtManager)
+	router := server.NewRouter(handler, jwtManager, cfg.InternalAPIKey)
 
 	server.StartServer(ctx, cfg.Port, cfg.Timeout, router)
 

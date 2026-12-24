@@ -23,6 +23,24 @@ type LoginVerifyCodeResponse struct {
 	TwoFASessionID string `json:"twoFaSessionId"`
 	TTLSeconds     int    `json:"ttlSeconds"`
 	Email          string `json:"email"`
+	TwoFAMethod    string `json:"twoFaMethod"`
+	ResendAfter    int    `json:"resendAfterSeconds"`
+}
+
+type ResendTwoFactorResponse struct {
+	Message     string `json:"message"`
+	TTLSeconds  int    `json:"ttlSeconds"`
+	ResendAfter int    `json:"resendAfterSeconds"`
+}
+
+type TelegramLinkResponse struct {
+	Message string        `json:"message"`
+	Data    *TelegramLink `json:"data"`
+}
+
+type TelegramSetupStatusResponse struct {
+	Message string               `json:"message"`
+	Data    *TelegramSetupStatus `json:"data"`
 }
 
 type SessionsResponse struct {

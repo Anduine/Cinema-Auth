@@ -23,4 +23,8 @@ var (
 	ErrTooManyTwoFactorAttempts = errors.New("too many two-factor verification attempts")
 	ErrTwoFactorSetupNotPending = errors.New("two-factor setup verification is not pending")
 	ErrTwoFactorNotEnabled      = errors.New("two-factor authentication is not enabled")
+
+	ErrTelegramNotConfigured = errors.New("telegram bot is not configured")
+	ErrInvalidTelegramLink   = errors.New("invalid or expired telegram link token")
+	ErrTelegramAlreadyLinked = errors.New("telegram account is already linked to another user")
 )
